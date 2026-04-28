@@ -33,19 +33,30 @@ class LedgerStore:
             SELECT
                 w.id,
                 w.name,
-                w.status,
                 w.created_at,
                 COUNT(DISTINCT ib.id) AS import_count,
-                COUNT(t.id) AS transaction_count
+                COUNT(t.id) AS transaction_count,
+                SUM(CASE WHEN t.review_severity = 'critical' AND t.review_status = 'pending' THEN 1 ELSE 0 END) AS critical_count,
+                SUM(CASE WHEN t.review_severity = 'high' AND t.review_status = 'pending' THEN 1 ELSE 0 END) AS high_count
             FROM workspaces w
             LEFT JOIN import_batches ib ON ib.workspace_id = w.id
             LEFT JOIN transactions t ON t.import_batch_id = ib.id
-            GROUP BY w.id, w.name, w.status, w.created_at
+            GROUP BY w.id, w.name, w.created_at
             ORDER BY w.created_at DESC, w.id DESC
         """
         with self._connect() as conn:
             rows = conn.execute(query).fetchall()
-        return [dict(row) for row in rows]
+        result = []
+        for row in rows:
+            d = dict(row)
+            if d["import_count"] == 0:
+                d["status"] = "needs_import"
+            elif (d["critical_count"] or 0) > 0 or (d["high_count"] or 0) > 0:
+                d["status"] = "needs_review"
+            else:
+                d["status"] = "ready"
+            result.append(d)
+        return result
 
     def get_workspace(self, workspace_id: int) -> dict | None:
         with self._connect() as conn:

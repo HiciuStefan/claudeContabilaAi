@@ -54,6 +54,32 @@ def get_workspace(workspace_id: int):
 
 
 # ------------------------------------------------------------------
+# Import
+# ------------------------------------------------------------------
+
+@app.post("/api/import")
+def import_documents():
+    from contabila_ai.importing.importers import import_bank_statement, import_invoice_documents
+    payload = request.get_json(force=True) or {}
+    workspace_id = int(payload.get("workspace_id") or 0)
+    file_path = str(payload.get("file_path") or "").strip()
+    source_type = str(payload.get("source_type") or "bank_statement").strip()
+    if not workspace_id or not file_path:
+        return jsonify({"error": "workspace_id and file_path are required"}), 400
+    try:
+        if source_type == "bank_statement":
+            result = import_bank_statement(store, workspace_id, file_path)
+        elif source_type in ("issued_invoice", "received_invoice"):
+            role = "issued" if source_type == "issued_invoice" else "received"
+            result = import_invoice_documents(store, workspace_id, role, file_path)
+        else:
+            return jsonify({"error": f"Unknown source_type: {source_type}"}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(result)
+
+
+# ------------------------------------------------------------------
 # Transactions
 # ------------------------------------------------------------------
 

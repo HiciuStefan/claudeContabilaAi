@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ContabilaAi</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <span class="app-logo">ContabilaAi</span>
+    <span id="header-workspace-name" class="header-workspace-name"></span>
+  </header>
+
+  <main>
+    <!-- ============================================================ -->
+    <!-- WORKSPACE HOME                                               -->
+    <!-- ============================================================ -->
+    <section id="workspace-home" class="workspace-home">
+      <div class="card">
+        <h1>Firme</h1>
+        <form id="workspace-create-form" class="create-form">
+          <input id="workspace-name-input" type="text" placeholder="ex: MobExc" autocomplete="off" />
+          <button type="submit">Firma noua</button>
+        </form>
+        <div id="workspace-list" class="workspace-list"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- ONBOARDING WIZARD                                            -->
+    <!-- ============================================================ -->
+    <section id="onboarding-wizard" class="onboarding-wizard" hidden>
+      <div class="wizard-steps">
+        <div class="step-indicator">
+          <span class="step" data-step="1">1 Import</span>
+          <span class="step" data-step="2">2 Context</span>
+          <span class="step" data-step="3">3 Review</span>
+          <span class="step" data-step="4">4 Modificari</span>
+          <span class="step" data-step="5">5 Gata</span>
+        </div>
+      </div>
+
+      <!-- Step 1: Import documents -->
+      <div id="wizard-step-1" class="wizard-step card">
+        <h2>Import documente</h2>
+        <div class="import-actions">
+          <div class="import-group">
+            <label>Extras bancar (CSV/JSON)</label>
+            <input type="file" id="import-bank-file" accept=".csv,.json" />
+            <button id="import-bank-btn">Importa</button>
+          </div>
+          <div class="import-group">
+            <label>Facturi emise (JSON)</label>
+            <input type="file" id="import-issued-file" accept=".json" />
+            <button id="import-issued-btn">Importa</button>
+          </div>
+          <div class="import-group">
+            <label>Facturi primite (JSON)</label>
+            <input type="file" id="import-received-file" accept=".json" />
+            <button id="import-received-btn">Importa</button>
+          </div>
+        </div>
+        <div id="import-status" class="status-msg"></div>
+        <button id="wizard-next-1" class="btn-primary">Continua</button>
+      </div>
+
+      <!-- Step 2: Business instructions -->
+      <div id="wizard-step-2" class="wizard-step card" hidden>
+        <h2>Context business</h2>
+        <p class="hint">Scrie ce stii despre firma ta. Exemple: <em>"Ai Excellence e partener"</em>, <em>"Andrei si Mihai lucreaza pe proiectul Alpha"</em>.</p>
+        <textarea id="business-instructions-input" rows="8" placeholder="Scrie instructiunile tale..."></textarea>
+        <button id="save-instructions-btn" class="btn-primary">Salveaza</button>
+        <div id="memory-status" class="status-msg"></div>
+        <button id="wizard-next-2" class="btn-secondary">Continua</button>
+      </div>
+
+      <!-- Step 3: Prioritized review -->
+      <div id="wizard-step-3" class="wizard-step card" hidden>
+        <h2>Review prioritizat</h2>
+        <div id="review-groups-list"></div>
+        <button id="wizard-next-3" class="btn-primary">Continua</button>
+      </div>
+
+      <!-- Step 4: Change review -->
+      <div id="wizard-step-4" class="wizard-step card" hidden>
+        <h2>Modificari propuse</h2>
+        <div id="change-review-list"></div>
+        <button id="wizard-next-4" class="btn-primary">Continua</button>
+      </div>
+
+      <!-- Step 5: Ready -->
+      <div id="wizard-step-5" class="wizard-step card" hidden>
+        <h2>Workspace pregatit</h2>
+        <p>Toate itemele critice au fost rezolvate. Poti incepe sa pui intrebari.</p>
+        <button id="wizard-finish-btn" class="btn-primary">Deschide workspace</button>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- WORKSPACE APP (post-onboarding)                              -->
+    <!-- ============================================================ -->
+    <section id="workspace-app" class="workspace-app" hidden>
+      <nav class="workspace-tabs">
+        <button class="tab-btn active" data-tab="questions">Intrebari</button>
+        <button class="tab-btn" data-tab="transactions">Tranzactii</button>
+        <button class="tab-btn" data-tab="categories">Categorii</button>
+        <button class="tab-btn" data-tab="invoices">Facturi</button>
+        <button class="tab-btn" data-tab="memory">Business Memory</button>
+        <button class="tab-btn" data-tab="review">Review</button>
+        <button id="back-to-home-btn" class="tab-btn tab-back">← Firme</button>
+      </nav>
+
+      <div class="tab-content">
+        <!-- Questions -->
+        <div id="tab-questions" class="tab-panel active">
+          <div class="card">
+            <form id="ask-form" class="ask-form">
+              <input id="question-input" type="text" placeholder="ex: cat am platit pe motorina in 2026?" />
+              <button type="submit">Intreaba</button>
+            </form>
+            <div id="answer-area" class="answer-area"></div>
+          </div>
+        </div>
+
+        <!-- Transactions -->
+        <div id="tab-transactions" class="tab-panel" hidden>
+          <div class="card">
+            <h2>Tranzactii</h2>
+            <div id="transactions-list" class="data-list"></div>
+          </div>
+        </div>
+
+        <!-- Categories -->
+        <div id="tab-categories" class="tab-panel" hidden>
+          <div class="card">
+            <h2>Categorii</h2>
+            <div id="categories-list" class="data-list"></div>
+          </div>
+        </div>
+
+        <!-- Invoices -->
+        <div id="tab-invoices" class="tab-panel" hidden>
+          <div class="card">
+            <h2>Facturi</h2>
+            <div id="invoices-list" class="data-list"></div>
+          </div>
+        </div>
+
+        <!-- Business Memory -->
+        <div id="tab-memory" class="tab-panel" hidden>
+          <div class="card">
+            <h2>Business Memory</h2>
+            <form id="memory-add-form" class="create-form">
+              <input id="memory-add-input" type="text" placeholder="ex: Radu e colaborator" />
+              <button type="submit">Adauga</button>
+            </form>
+            <div id="memory-facts-list" class="data-list"></div>
+          </div>
+        </div>
+
+        <!-- Review -->
+        <div id="tab-review" class="tab-panel" hidden>
+          <div id="business-memory-panel">
+            <div class="card">
+              <h2>Review</h2>
+              <div id="review-list" class="data-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

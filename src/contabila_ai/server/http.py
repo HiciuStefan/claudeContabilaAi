@@ -1,4 +1,5 @@
 import os
+import tempfile
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -60,23 +61,59 @@ def get_workspace(workspace_id: int):
 @app.post("/api/import")
 def import_documents():
     from contabila_ai.importing.importers import import_bank_statement, import_invoice_documents
-    payload = request.get_json(force=True) or {}
-    workspace_id = int(payload.get("workspace_id") or 0)
-    file_path = str(payload.get("file_path") or "").strip()
-    source_type = str(payload.get("source_type") or "bank_statement").strip()
-    if not workspace_id or not file_path:
-        return jsonify({"error": "workspace_id and file_path are required"}), 400
+    from contabila_ai.matching.service import MatchingService
+    from contabila_ai.change_review.service import ChangeReviewService
+
+    # Support both multipart/form-data (browser upload) and JSON (tests/CLI)
+    if request.files:
+        workspace_id = int(request.form.get("workspace_id") or 0)
+        source_type = str(request.form.get("source_type") or "bank_statement").strip()
+        file = request.files.get("file")
+        if not workspace_id or not file:
+            return jsonify({"error": "workspace_id and file are required"}), 400
+        suffix = Path(file.filename).suffix if file.filename else ".json"
+        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+        try:
+            file.save(tmp.name)
+            file_path = tmp.name
+            result = _run_import(store, workspace_id, source_type, file_path)
+        finally:
+            tmp.close()
+            os.unlink(tmp.name)
+    else:
+        payload = request.get_json(force=True) or {}
+        workspace_id = int(payload.get("workspace_id") or 0)
+        file_path = str(payload.get("file_path") or "").strip()
+        source_type = str(payload.get("source_type") or "bank_statement").strip()
+        if not workspace_id or not file_path:
+            return jsonify({"error": "workspace_id and file_path are required"}), 400
+        result = _run_import(store, workspace_id, source_type, file_path)
+
+    if "error" in result:
+        return jsonify(result), 400
+
+    # Auto-trigger matching and change review after every import
+    try:
+        MatchingService(store).match_workspace(workspace_id)
+        ChangeReviewService(store).refresh_for_workspace(workspace_id)
+    except Exception:
+        pass  # Non-fatal — import succeeded
+
+    return jsonify(result)
+
+
+def _run_import(store, workspace_id: int, source_type: str, file_path: str) -> dict:
+    from contabila_ai.importing.importers import import_bank_statement, import_invoice_documents
     try:
         if source_type == "bank_statement":
-            result = import_bank_statement(store, workspace_id, file_path)
+            return import_bank_statement(store, workspace_id, file_path)
         elif source_type in ("issued_invoice", "received_invoice"):
             role = "issued" if source_type == "issued_invoice" else "received"
-            result = import_invoice_documents(store, workspace_id, role, file_path)
+            return import_invoice_documents(store, workspace_id, role, file_path)
         else:
-            return jsonify({"error": f"Unknown source_type: {source_type}"}), 400
+            return {"error": f"Unknown source_type: {source_type}"}
     except Exception as exc:
-        return jsonify({"error": str(exc)}), 400
-    return jsonify(result)
+        return {"error": str(exc)}
 
 
 # ------------------------------------------------------------------

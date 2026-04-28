@@ -180,6 +180,95 @@ class LedgerStore:
             )
 
     # ------------------------------------------------------------------
+    # Categories
+    # ------------------------------------------------------------------
+
+    def create_category(
+        self,
+        workspace_id: int,
+        name: str,
+        description: str = "",
+        operational_scope: str = "unassigned",
+    ) -> int:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """INSERT INTO categories (workspace_id, name, description, operational_scope)
+                   VALUES (?, ?, ?, ?)""",
+                (workspace_id, name.strip(), description.strip(), operational_scope),
+            )
+            return int(cursor.lastrowid)
+
+    def list_workspace_categories(self, workspace_id: int) -> list[dict]:
+        query = """
+            SELECT c.*,
+                   COUNT(t.id) AS transaction_count,
+                   SUM(t.amount) AS total_amount
+            FROM categories c
+            LEFT JOIN transactions t
+                ON LOWER(COALESCE(t.analysis_category,'')) = LOWER(c.name)
+                AND t.import_batch_id IN (
+                    SELECT id FROM import_batches WHERE workspace_id = ?
+                )
+            WHERE c.workspace_id = ?
+            GROUP BY c.id
+            ORDER BY c.name
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, (workspace_id, workspace_id)).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_category(self, category_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM categories WHERE id = ?", (category_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_transactions_for_category(
+        self, workspace_id: int, category_name: str
+    ) -> list[dict]:
+        query = """
+            SELECT t.*
+            FROM transactions t
+            JOIN import_batches ib ON ib.id = t.import_batch_id
+            WHERE ib.workspace_id = ?
+              AND LOWER(COALESCE(t.analysis_category,'')) = LOWER(?)
+            ORDER BY t.posted_at DESC, t.id DESC
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, (workspace_id, category_name)).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_candidate_transactions_for_category(
+        self, workspace_id: int, category_name: str
+    ) -> list[dict]:
+        """Transactions not yet in this category but likely belonging to it."""
+        from contabila_ai.classification.engine import _CATEGORY_KEYWORDS
+        keywords = _CATEGORY_KEYWORDS.get(category_name.lower(), [])
+        if not keywords:
+            return []
+        like_clauses = " OR ".join(
+            ["LOWER(COALESCE(t.description,'')) LIKE ? OR LOWER(COALESCE(t.merchant,'')) LIKE ?"]
+            * len(keywords)
+        )
+        params: list = []
+        for kw in keywords:
+            params.extend([f"%{kw}%", f"%{kw}%"])
+        query = f"""
+            SELECT t.*
+            FROM transactions t
+            JOIN import_batches ib ON ib.id = t.import_batch_id
+            WHERE ib.workspace_id = ?
+              AND LOWER(COALESCE(t.analysis_category,'')) != LOWER(?)
+              AND ({like_clauses})
+            ORDER BY t.posted_at DESC, t.id DESC
+            LIMIT 50
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, [workspace_id, category_name] + params).fetchall()
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
     # Review severity helpers
     # ------------------------------------------------------------------
 

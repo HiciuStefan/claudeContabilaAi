@@ -169,6 +169,82 @@ def list_invoices():
 
 
 # ------------------------------------------------------------------
+# Categories
+# ------------------------------------------------------------------
+
+@app.get("/api/categories")
+def list_categories():
+    workspace_id = request.args.get("workspace_id", type=int)
+    if not workspace_id:
+        return jsonify({"error": "workspace_id is required"}), 400
+    return jsonify({"items": store.list_workspace_categories(workspace_id)})
+
+
+@app.post("/api/categories")
+def create_category():
+    payload = request.get_json(force=True) or {}
+    workspace_id = int(payload.get("workspace_id") or 0)
+    name = str(payload.get("name") or "").strip()
+    if not workspace_id or not name:
+        return jsonify({"error": "workspace_id and name are required"}), 400
+    try:
+        category_id = store.create_category(
+            workspace_id=workspace_id,
+            name=name,
+            description=str(payload.get("description") or ""),
+            operational_scope=str(payload.get("operational_scope") or "unassigned"),
+        )
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"category_id": category_id})
+
+
+@app.get("/api/categories/<int:category_id>/transactions")
+def list_category_transactions(category_id: int):
+    workspace_id = request.args.get("workspace_id", type=int)
+    if not workspace_id:
+        return jsonify({"error": "workspace_id is required"}), 400
+    cat = store.get_category(category_id)
+    if not cat:
+        return jsonify({"error": "Not found"}), 404
+    return jsonify({"items": store.list_transactions_for_category(workspace_id, cat["name"])})
+
+
+@app.get("/api/categories/<int:category_id>/suggestions")
+def category_suggestions(category_id: int):
+    workspace_id = request.args.get("workspace_id", type=int)
+    if not workspace_id:
+        return jsonify({"error": "workspace_id is required"}), 400
+    cat = store.get_category(category_id)
+    if not cat:
+        return jsonify({"error": "Not found"}), 404
+    candidates = store.list_candidate_transactions_for_category(workspace_id, cat["name"])
+    return jsonify({"items": candidates})
+
+
+@app.post("/api/categories/<int:category_id>/suggestions/decision")
+def category_suggestion_decision(category_id: int):
+    payload = request.get_json(force=True) or {}
+    transaction_id = int(payload.get("transaction_id") or 0)
+    decision = str(payload.get("decision") or "").strip()
+    if not transaction_id or decision not in ("accept", "reject", "accept_all_similar"):
+        return jsonify({"error": "transaction_id and decision required"}), 400
+    cat = store.get_category(category_id)
+    if not cat:
+        return jsonify({"error": "Not found"}), 404
+
+    if decision in ("accept", "accept_all_similar"):
+        store.set_transaction_category(transaction_id, cat["name"])
+        if decision == "accept_all_similar":
+            candidates = store.list_candidate_transactions_for_category(
+                cat["workspace_id"], cat["name"]
+            )
+            for tx in candidates:
+                store.set_transaction_category(tx["id"], cat["name"])
+    return jsonify({"ok": True, "decision": decision})
+
+
+# ------------------------------------------------------------------
 # Review
 # ------------------------------------------------------------------
 

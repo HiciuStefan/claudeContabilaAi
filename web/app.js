@@ -36,6 +36,7 @@ function setActiveTab(tabName) {
   if (tabName === "invoices") loadInvoices();
   if (tabName === "memory") loadMemoryFacts();
   if (tabName === "review") loadReview();
+  if (tabName === "categories") loadCategories();
 }
 
 // ----------------------------------------------------------------
@@ -106,6 +107,37 @@ function openWorkspace(ws) {
     setView("onboarding");
     setWizardStep(1);
     loadWizardStep(1);
+  }
+}
+
+// ----------------------------------------------------------------
+// Wizard — import helpers
+// ----------------------------------------------------------------
+async function importFile(inputId, sourceType) {
+  const input = document.getElementById(inputId);
+  const statusEl = document.getElementById("import-status");
+  if (!input.files.length) {
+    statusEl.textContent = "Selecteaza un fisier mai intai.";
+    return;
+  }
+  const file = input.files[0];
+  statusEl.textContent = `Se importa ${file.name}...`;
+  const form = new FormData();
+  form.append("workspace_id", String(currentWorkspaceId));
+  form.append("source_type", sourceType);
+  form.append("file", file);
+  try {
+    const res = await fetch("/api/import", { method: "POST", body: form });
+    const data = await res.json();
+    if (data.error) {
+      statusEl.textContent = `Eroare: ${data.error}`;
+    } else {
+      const count = data.transaction_count ?? data.invoice_count ?? 0;
+      statusEl.textContent = `Import reusit: ${count} inregistrari din ${file.name}.`;
+      input.value = "";
+    }
+  } catch (e) {
+    statusEl.textContent = `Eroare de retea: ${e.message}`;
   }
 }
 
@@ -349,6 +381,128 @@ document.getElementById("memory-add-form").addEventListener("submit", async (e) 
   input.value = "";
   await post("/api/business-memory", { workspace_id: currentWorkspaceId, text });
   await loadMemoryFacts();
+});
+
+// ----------------------------------------------------------------
+// Import buttons (wizard step 1)
+// ----------------------------------------------------------------
+document.getElementById("import-bank-btn").addEventListener("click", () => importFile("import-bank-file", "bank_statement"));
+document.getElementById("import-issued-btn").addEventListener("click", () => importFile("import-issued-file", "issued_invoice"));
+document.getElementById("import-received-btn").addEventListener("click", () => importFile("import-received-file", "received_invoice"));
+
+// ----------------------------------------------------------------
+// Categories
+// ----------------------------------------------------------------
+let currentCategoryId = null;
+
+async function loadCategories() {
+  const data = await api(`/api/categories?workspace_id=${currentWorkspaceId}`);
+  const container = document.getElementById("categories-list");
+  const items = data.items || [];
+  document.getElementById("category-detail").hidden = true;
+  if (!items.length) {
+    container.innerHTML = '<p style="color:var(--text-muted)">Nicio categorie. Adauga una mai sus.</p>';
+    return;
+  }
+  container.innerHTML = items.map((cat) => `
+    <div class="data-row category-row" data-id="${cat.id}" data-name="${esc(cat.name)}" style="cursor:pointer">
+      <div>
+        <div><strong>${esc(cat.name)}</strong> <span style="font-size:11px;color:var(--text-muted)">${esc(cat.operational_scope)}</span></div>
+        <div class="meta">${cat.transaction_count || 0} tranzactii</div>
+      </div>
+      <div style="text-align:right">
+        <div class="${(cat.total_amount || 0) >= 0 ? "amount-positive" : "amount-negative"}">${fmtAmount(cat.total_amount)}</div>
+      </div>
+    </div>`).join("");
+
+  container.querySelectorAll(".category-row").forEach((row) => {
+    row.addEventListener("click", () => openCategoryDetail(Number(row.dataset.id), row.dataset.name));
+  });
+}
+
+async function openCategoryDetail(categoryId, categoryName) {
+  currentCategoryId = categoryId;
+  document.getElementById("category-detail").hidden = false;
+  document.getElementById("category-detail-name").textContent = categoryName;
+  setCategoryDetailTab("assigned");
+}
+
+function setCategoryDetailTab(tab) {
+  document.getElementById("cat-tab-assigned").hidden = tab !== "assigned";
+  document.getElementById("cat-tab-suggestions").hidden = tab !== "suggestions";
+  document.querySelectorAll(".cat-tab-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.catTab === tab);
+  });
+  if (tab === "assigned") loadCategoryTransactions();
+  if (tab === "suggestions") loadCategorySuggestions();
+}
+
+async function loadCategoryTransactions() {
+  const data = await api(`/api/categories/${currentCategoryId}/transactions?workspace_id=${currentWorkspaceId}`);
+  const container = document.getElementById("cat-tab-assigned");
+  const items = data.items || [];
+  if (!items.length) { container.innerHTML = "<p>Nicio tranzactie in aceasta categorie.</p>"; return; }
+  container.innerHTML = items.map((t) => `
+    <div class="data-row">
+      <div>
+        <div>${esc(t.description || "—")}</div>
+        <div class="meta">${esc(t.posted_at || "")} · ${esc(t.merchant || "")}</div>
+      </div>
+      <div class="${t.amount >= 0 ? "amount-positive" : "amount-negative"}">${fmtAmount(t.amount)}</div>
+    </div>`).join("");
+}
+
+async function loadCategorySuggestions() {
+  const data = await api(`/api/categories/${currentCategoryId}/suggestions?workspace_id=${currentWorkspaceId}`);
+  const container = document.getElementById("cat-suggestions-list");
+  const items = data.items || [];
+  if (!items.length) { container.innerHTML = "<p>Nicio sugestie gasita.</p>"; return; }
+  container.innerHTML = items.map((t) => `
+    <div class="review-item" id="sug-${t.id}">
+      <div class="ri-desc">
+        <div>${esc(t.description || "—")}</div>
+        <div class="meta">${esc(t.posted_at || "")} · ${fmtAmount(t.amount)}</div>
+      </div>
+      <div class="ri-actions">
+        <button class="accept" data-tx="${t.id}" data-dec="accept">Accept</button>
+        <button data-tx="${t.id}" data-dec="reject">Ignora</button>
+        <button data-tx="${t.id}" data-dec="accept_all_similar" style="font-size:11px">Accept tot similare</button>
+      </div>
+    </div>`).join("");
+  container.querySelectorAll("[data-dec]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await post(`/api/categories/${currentCategoryId}/suggestions/decision`, {
+        transaction_id: Number(btn.dataset.tx),
+        decision: btn.dataset.dec,
+      });
+      if (btn.dataset.dec === "accept_all_similar") {
+        await loadCategorySuggestions();
+      } else {
+        document.getElementById(`sug-${btn.dataset.tx}`)?.remove();
+      }
+    });
+  });
+}
+
+document.getElementById("category-create-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = document.getElementById("category-name-input").value.trim();
+  const scope = document.getElementById("category-scope-input").value;
+  if (!name) return;
+  const res = await post("/api/categories", { workspace_id: currentWorkspaceId, name, operational_scope: scope });
+  if (!res.error) {
+    document.getElementById("category-name-input").value = "";
+    await loadCategories();
+  }
+});
+
+document.getElementById("category-detail-close").addEventListener("click", () => {
+  document.getElementById("category-detail").hidden = true;
+  currentCategoryId = null;
+});
+
+document.querySelectorAll(".cat-tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => setCategoryDetailTab(btn.dataset.catTab));
 });
 
 // ----------------------------------------------------------------

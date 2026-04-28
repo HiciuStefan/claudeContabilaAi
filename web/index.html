@@ -135,7 +135,33 @@
         <div id="tab-categories" class="tab-panel" hidden>
           <div class="card">
             <h2>Categorii</h2>
+            <form id="category-create-form" class="create-form">
+              <input id="category-name-input" type="text" placeholder="ex: motorina" autocomplete="off" />
+              <select id="category-scope-input">
+                <option value="operational">Operational</option>
+                <option value="non_operational">Non-operational</option>
+                <option value="personal">Personal</option>
+                <option value="unassigned">Neatribuit</option>
+              </select>
+              <button type="submit">Adauga</button>
+            </form>
             <div id="categories-list" class="data-list"></div>
+          </div>
+          <!-- Category detail panel (shown when a category is selected) -->
+          <div id="category-detail" class="card" hidden style="margin-top:12px">
+            <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
+              <h3 id="category-detail-name" style="flex:1"></h3>
+              <button id="category-detail-close" class="btn-secondary" style="padding:4px 10px">✕ Inchide</button>
+            </div>
+            <div class="category-detail-tabs" style="display:flex;gap:8px;margin-bottom:12px">
+              <button class="cat-tab-btn active" data-cat-tab="assigned">Tranzactii atribuite</button>
+              <button class="cat-tab-btn" data-cat-tab="suggestions">Sugestii</button>
+            </div>
+            <div id="cat-tab-assigned" class="data-list"></div>
+            <div id="cat-tab-suggestions" class="data-list" hidden>
+              <p class="hint" style="margin-bottom:8px">Tranzactii similare care nu sunt inca in aceasta categorie.</p>
+              <div id="cat-suggestions-list" class="data-list"></div>
+            </div>
           </div>
         </div>
 

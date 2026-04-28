@@ -1,0 +1,427 @@
+import sqlite3
+from pathlib import Path
+
+from contabila_ai.storage.schema import apply_schema
+
+
+class LedgerStore:
+    def __init__(self, db_path: str | Path) -> None:
+        self._db_path = str(db_path)
+        with self._connect() as conn:
+            apply_schema(conn)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    # ------------------------------------------------------------------
+    # Workspaces
+    # ------------------------------------------------------------------
+
+    def create_workspace(self, name: str) -> int:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT INTO workspaces (name, status) VALUES (?, 'needs_import')",
+                (name.strip(),),
+            )
+            return int(cursor.lastrowid)
+
+    def list_workspaces(self) -> list[dict]:
+        query = """
+            SELECT
+                w.id,
+                w.name,
+                w.status,
+                w.created_at,
+                COUNT(DISTINCT ib.id) AS import_count,
+                COUNT(t.id) AS transaction_count
+            FROM workspaces w
+            LEFT JOIN import_batches ib ON ib.workspace_id = w.id
+            LEFT JOIN transactions t ON t.import_batch_id = ib.id
+            GROUP BY w.id, w.name, w.status, w.created_at
+            ORDER BY w.created_at DESC, w.id DESC
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_workspace(self, workspace_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM workspaces WHERE id = ?", (workspace_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_workspace_status(self, workspace_id: int, status: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE workspaces SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (status, workspace_id),
+            )
+
+    def workspace_has_imports(self, workspace_id: int) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM import_batches WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+        return row["cnt"] > 0
+
+    # ------------------------------------------------------------------
+    # Import batches
+    # ------------------------------------------------------------------
+
+    def create_import_batch(
+        self,
+        source_name: str,
+        workspace_id: int,
+        source_type: str = "bank_statement",
+    ) -> int:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT INTO import_batches (source_name, source_type, workspace_id) VALUES (?, ?, ?)",
+                (source_name, source_type, workspace_id),
+            )
+            return int(cursor.lastrowid)
+
+    # ------------------------------------------------------------------
+    # Transactions
+    # ------------------------------------------------------------------
+
+    def insert_transactions(
+        self, import_batch_id: int, transactions: list[dict]
+    ) -> None:
+        rows = [
+            (
+                import_batch_id,
+                t.get("posted_at"),
+                t.get("description"),
+                t.get("merchant"),
+                t.get("amount"),
+                t.get("currency"),
+                t.get("balance"),
+                t.get("analysis_category"),
+                t.get("entity_name"),
+                t.get("entity_type"),
+                t.get("project_name"),
+                t.get("confidence"),
+                t.get("review_severity"),
+                t.get("review_status", "pending"),
+            )
+            for t in transactions
+        ]
+        with self._connect() as conn:
+            conn.executemany(
+                """INSERT INTO transactions
+                   (import_batch_id, posted_at, description, merchant, amount,
+                    currency, balance, analysis_category, entity_name, entity_type,
+                    project_name, confidence, review_severity, review_status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                rows,
+            )
+
+    def list_workspace_transactions(self, workspace_id: int) -> list[dict]:
+        query = """
+            SELECT t.*
+            FROM transactions t
+            JOIN import_batches ib ON ib.id = t.import_batch_id
+            WHERE ib.workspace_id = ?
+            ORDER BY t.posted_at DESC, t.id DESC
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, (workspace_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_unmatched_workspace_transactions(self, workspace_id: int) -> list[dict]:
+        query = """
+            SELECT t.*
+            FROM transactions t
+            JOIN import_batches ib ON ib.id = t.import_batch_id
+            WHERE ib.workspace_id = ?
+              AND t.id NOT IN (
+                  SELECT transaction_id FROM invoice_matches
+                  WHERE workspace_id = ? AND status = 'accepted'
+              )
+            ORDER BY t.posted_at DESC, t.id DESC
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, (workspace_id, workspace_id)).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_transaction_category(
+        self, transaction_id: int, category_name: str
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE transactions SET analysis_category = ? WHERE id = ?",
+                (category_name, transaction_id),
+            )
+
+    def set_transaction_review_severity(
+        self, transaction_id: int, severity: str
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE transactions SET review_severity = ? WHERE id = ?",
+                (severity, transaction_id),
+            )
+
+    # ------------------------------------------------------------------
+    # Review severity helpers
+    # ------------------------------------------------------------------
+
+    def get_review_severity_counts(self, workspace_id: int) -> dict[str, int]:
+        query = """
+            SELECT t.review_severity, COUNT(*) AS cnt
+            FROM transactions t
+            JOIN import_batches ib ON ib.id = t.import_batch_id
+            WHERE ib.workspace_id = ?
+              AND t.review_status = 'pending'
+              AND t.review_severity IS NOT NULL
+            GROUP BY t.review_severity
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, (workspace_id,)).fetchall()
+        counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        for row in rows:
+            sev = row["review_severity"]
+            if sev in counts:
+                counts[sev] = row["cnt"]
+        return counts
+
+    def workspace_has_blocking_review_items(self, workspace_id: int) -> bool:
+        counts = self.get_review_severity_counts(workspace_id)
+        return counts["critical"] > 0 or counts["high"] > 0
+
+    def compute_workspace_status(self, workspace_id: int) -> str:
+        counts = self.get_review_severity_counts(workspace_id)
+        if counts["critical"] > 0 or counts["high"] > 0:
+            return "needs_review"
+        if self.workspace_has_imports(workspace_id):
+            return "ready"
+        return "needs_import"
+
+    # ------------------------------------------------------------------
+    # Business memory
+    # ------------------------------------------------------------------
+
+    def add_business_instruction(
+        self, workspace_id: int, raw_text: str
+    ) -> int:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT INTO business_instructions (workspace_id, raw_text) VALUES (?, ?)",
+                (workspace_id, raw_text.strip()),
+            )
+            return int(cursor.lastrowid)
+
+    def insert_business_facts(
+        self,
+        workspace_id: int,
+        instruction_id: int,
+        facts: list[dict],
+    ) -> None:
+        rows = [
+            (
+                workspace_id,
+                instruction_id,
+                f["fact_type"],
+                f["subject_name"],
+                f["fact_value"],
+                f.get("extra_json"),
+                f.get("confidence", 1.0),
+                f.get("status", "accepted"),
+            )
+            for f in facts
+        ]
+        with self._connect() as conn:
+            conn.executemany(
+                """INSERT INTO business_facts
+                   (workspace_id, instruction_id, fact_type, subject_name,
+                    fact_value, extra_json, confidence, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                rows,
+            )
+
+    def list_business_facts(self, workspace_id: int) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM business_facts WHERE workspace_id = ? AND status = 'accepted' ORDER BY id",
+                (workspace_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_business_instructions(self, workspace_id: int) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM business_instructions WHERE workspace_id = ? ORDER BY id",
+                (workspace_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Invoices
+    # ------------------------------------------------------------------
+
+    def insert_invoices(
+        self,
+        workspace_id: int,
+        import_batch_id: int,
+        role: str,
+        invoices: list[dict],
+    ) -> None:
+        rows = [
+            (
+                workspace_id,
+                import_batch_id,
+                role,
+                inv.get("issuer_name"),
+                inv.get("counterparty_name"),
+                inv.get("invoice_number"),
+                inv.get("issued_at"),
+                inv.get("due_at"),
+                inv.get("currency"),
+                inv.get("total_amount"),
+                inv.get("raw_payload_json"),
+            )
+            for inv in invoices
+        ]
+        with self._connect() as conn:
+            conn.executemany(
+                """INSERT INTO invoices
+                   (workspace_id, import_batch_id, role, issuer_name, counterparty_name,
+                    invoice_number, issued_at, due_at, currency, total_amount, raw_payload_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                rows,
+            )
+
+    def list_workspace_invoices(self, workspace_id: int) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM invoices WHERE workspace_id = ? ORDER BY issued_at DESC, id DESC",
+                (workspace_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Invoice matches
+    # ------------------------------------------------------------------
+
+    def create_invoice_match(
+        self,
+        workspace_id: int,
+        transaction_id: int,
+        invoice_id: int,
+        match_kind: str,
+        matched_amount: float,
+        residual_amount: float,
+        confidence: float,
+        reasoning: str,
+    ) -> dict:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """INSERT INTO invoice_matches
+                   (workspace_id, transaction_id, invoice_id, match_kind,
+                    matched_amount, residual_amount, confidence, reasoning, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')""",
+                (
+                    workspace_id,
+                    transaction_id,
+                    invoice_id,
+                    match_kind,
+                    matched_amount,
+                    residual_amount,
+                    confidence,
+                    reasoning,
+                ),
+            )
+            row_id = int(cursor.lastrowid)
+        return {
+            "id": row_id,
+            "workspace_id": workspace_id,
+            "transaction_id": transaction_id,
+            "invoice_id": invoice_id,
+            "match_kind": match_kind,
+            "matched_amount": matched_amount,
+            "residual_amount": residual_amount,
+            "confidence": confidence,
+            "reasoning": reasoning,
+            "status": "proposed",
+        }
+
+    def list_workspace_matches(self, workspace_id: int) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM invoice_matches WHERE workspace_id = ? ORDER BY id",
+                (workspace_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Change review
+    # ------------------------------------------------------------------
+
+    def create_change_review_item(
+        self,
+        workspace_id: int,
+        transaction_id: int | None,
+        field_name: str,
+        old_value: str | None,
+        new_value: str | None,
+        reason: str,
+        confidence: float,
+    ) -> dict:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """INSERT INTO change_review_items
+                   (workspace_id, transaction_id, field_name, old_value,
+                    new_value, reason, confidence, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                (
+                    workspace_id,
+                    transaction_id,
+                    field_name,
+                    old_value,
+                    new_value,
+                    reason,
+                    confidence,
+                ),
+            )
+            row_id = int(cursor.lastrowid)
+        return {
+            "id": row_id,
+            "workspace_id": workspace_id,
+            "transaction_id": transaction_id,
+            "field_name": field_name,
+            "old_value": old_value,
+            "new_value": new_value,
+            "reason": reason,
+            "confidence": confidence,
+            "status": "pending",
+        }
+
+    def list_change_review_items(
+        self, workspace_id: int, status: str = "pending"
+    ) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM change_review_items WHERE workspace_id = ? AND status = ? ORDER BY id",
+                (workspace_id, status),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_change_review_item(self, item_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM change_review_items WHERE id = ?", (item_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_change_review_status(self, item_id: int, status: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE change_review_items SET status = ? WHERE id = ?",
+                (status, item_id),
+            )

@@ -1,82 +1,30 @@
-import re
-
 from contabila_ai.planning.models import QueryPlan
-
-# ------------------------------------------------------------------
-# Intent extraction patterns
-# ------------------------------------------------------------------
-
-_DIRECTION_PAYMENTS = re.compile(
-    r"\b(platit|platesc|platit|cheltuieli|cheltuia|cheltuit|iesiri)\b", re.IGNORECASE
-)
-_DIRECTION_RECEIPTS = re.compile(
-    r"\b(incasat|incasari|intrari|primit|venituri|revenue)\b", re.IGNORECASE
-)
-
-_ENTITY_CATRE = re.compile(r"\bcatre\s+(.+?)(?:\s+in\b|\s+pe\b|\?|$)", re.IGNORECASE)
-_ENTITY_DE_LA = re.compile(r"\bde\s+la\s+(.+?)(?:\s+in\b|\s+pe\b|\?|$)", re.IGNORECASE)
-_ENTITY_CU = re.compile(r"\b(?:relatia?\s+cu|cu)\s+(.+?)(?:\s+in\b|\s+pe\b|\?|$)", re.IGNORECASE)
-
-_PROJECT_RE = re.compile(r"\bproiectul\s+(.+?)(?:\s+in\b|\s+pe\b|\?|$)", re.IGNORECASE)
-
-_CATEGORY_RE = re.compile(
-    r"\b(motorina|software|marketing|casa|echipamente|motorina|salarii|servicii)\b",
-    re.IGNORECASE,
-)
-
-_YEAR_RE = re.compile(r"\b(20\d{2})\b")
-_MONTH_RE = re.compile(
-    r"\b(ianuarie|februarie|martie|aprilie|mai|iunie|iulie|august|septembrie|octombrie|noiembrie|decembrie)\b",
-    re.IGNORECASE,
-)
-_MONTH_MAP = {
-    "ianuarie": 1, "februarie": 2, "martie": 3, "aprilie": 4,
-    "mai": 5, "iunie": 6, "iulie": 7, "august": 8,
-    "septembrie": 9, "octombrie": 10, "noiembrie": 11, "decembrie": 12,
-}
-
-_RELATIONSHIP_RE = re.compile(r"\b(relatia?|summary|rezumat)\b", re.IGNORECASE)
 
 
 def build_query_plan(question: str, workspace_id: int | None = None) -> QueryPlan:
+    from contabila_ai.llm.client import get_llm_client
+
     plan = QueryPlan(question=question, workspace_id=workspace_id)
 
-    # Direction
-    if _DIRECTION_PAYMENTS.search(question):
-        plan.direction = "payments"
-    elif _DIRECTION_RECEIPTS.search(question):
-        plan.direction = "receipts"
-
-    # Entity
-    for pattern in (_ENTITY_CATRE, _ENTITY_DE_LA, _ENTITY_CU):
-        m = pattern.search(question)
-        if m:
-            plan.entity_name = m.group(1).strip(" ?.")
-            break
-
-    # Relationship intent → clarify
-    if _RELATIONSHIP_RE.search(question) and plan.entity_name:
+    try:
+        intent = get_llm_client().extract_query_intent(question)
+    except Exception:
         plan.support_level = "clarify"
+        plan.clarification_question = "Serviciul de interpretare nu e disponibil. Incearca din nou."
+        return plan
 
-    # Project
-    m = _PROJECT_RE.search(question)
-    if m:
-        plan.project_name = m.group(1).strip(" ?.")
+    if intent.get("needs_clarification"):
+        plan.support_level = "clarify"
+        plan.clarification_question = intent.get("clarification_question") or ""
+        return plan
 
-    # Category
-    m = _CATEGORY_RE.search(question)
-    if m:
-        plan.category_name = m.group(1).lower()
-
-    # Year
-    m = _YEAR_RE.search(question)
-    if m:
-        plan.year = int(m.group(1))
-
-    # Month
-    m = _MONTH_RE.search(question)
-    if m:
-        plan.month = _MONTH_MAP[m.group(1).lower()]
+    plan.direction = intent.get("direction") or None
+    plan.entity_name = intent.get("entity_name") or None
+    plan.category_name = intent.get("category_name") or None
+    plan.project_name = intent.get("project_name") or None
+    plan.year = intent.get("year") or None
+    plan.month = intent.get("month") or None
+    plan.month_end = intent.get("month_end") or None
 
     return plan
 
@@ -94,13 +42,17 @@ def execute_plan(plan: QueryPlan, store) -> dict:
         }
 
     if plan.support_level == "clarify":
+        msg = plan.clarification_question or (
+            f"Poti clarifica ce vrei sa stii"
+            + (f" despre {plan.entity_name}" if plan.entity_name else "")
+            + "? (plati, incasari, total?)"
+        )
         return {
-            "answer": f"Poti clarifica ce vrei sa stii despre relatia cu {plan.entity_name}? (plati, incasari, total?)",
+            "answer": msg,
             "support_level": "clarify",
             "transactions": [],
         }
 
-    # Build SQL query
     where_clauses = ["1=1"]
     params: list = []
 
@@ -132,7 +84,12 @@ def execute_plan(plan: QueryPlan, store) -> dict:
         where_clauses.append("strftime('%Y', t.posted_at) = ?")
         params.append(str(plan.year))
 
-    if plan.month:
+    if plan.month and plan.month_end:
+        where_clauses.append(
+            "CAST(strftime('%m', t.posted_at) AS INTEGER) BETWEEN ? AND ?"
+        )
+        params.extend([plan.month, plan.month_end])
+    elif plan.month:
         where_clauses.append("strftime('%m', t.posted_at) = ?")
         params.append(f"{plan.month:02d}")
 
@@ -155,8 +112,10 @@ def execute_plan(plan: QueryPlan, store) -> dict:
     if not transactions:
         answer = "Nu am gasit tranzactii pentru aceasta interogare."
     else:
-        direction_label = "platit" if plan.direction == "payments" else (
-            "incasat" if plan.direction == "receipts" else "total"
+        direction_label = (
+            "platit" if plan.direction == "payments"
+            else "incasat" if plan.direction == "receipts"
+            else "total"
         )
         entity_part = f" catre/de la {plan.entity_name}" if plan.entity_name else ""
         category_part = f" pe {plan.category_name}" if plan.category_name else ""

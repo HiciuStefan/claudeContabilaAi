@@ -1,13 +1,26 @@
 from contabila_ai.planning.models import QueryPlan
 
 
-def build_query_plan(question: str, workspace_id: int | None = None) -> QueryPlan:
+def build_query_plan(
+    question: str,
+    workspace_id: int | None = None,
+    business_facts: list[dict] | None = None,
+) -> QueryPlan:
     from contabila_ai.llm.client import get_llm_client
 
     plan = QueryPlan(question=question, workspace_id=workspace_id)
 
+    if business_facts:
+        lines = [
+            f"- {f['fact_type']}: {f['subject_name']} → {f['fact_value']}"
+            for f in business_facts
+        ]
+        full_question = "[Context business]\n" + "\n".join(lines) + "\n\nÎntrebare: " + question
+    else:
+        full_question = question
+
     try:
-        intent = get_llm_client().extract_query_intent(question)
+        intent = get_llm_client().extract_query_intent(full_question)
     except Exception:
         plan.support_level = "clarify"
         plan.clarification_question = "Serviciul de interpretare nu e disponibil. Incearca din nou."

@@ -172,3 +172,11 @@ textarea { width: 100%; padding: 10px; border: 1px solid var(--border); border-r
 /* ---- Fact items ---- */
 .fact-item { padding: 10px 14px; background: var(--bg); border-radius: var(--radius); font-size: 13px; }
 .fact-type { font-weight: 600; color: var(--primary); margin-right: 6px; }
+
+/* ---- Delete button ---- */
+.btn-delete {
+  padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text-muted); cursor: pointer;
+  font-size: 12px; line-height: 1.4; flex-shrink: 0;
+}
+.btn-delete:hover { background: #fce8e6; color: var(--danger); border-color: var(--danger); }

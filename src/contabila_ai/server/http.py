@@ -317,8 +317,60 @@ def ask():
             "transactions": [],
         })
 
-    plan = build_query_plan(question, workspace_id=workspace_id)
+    facts = store.list_business_facts(workspace_id)
+    plan = build_query_plan(question, workspace_id=workspace_id, business_facts=facts)
     return jsonify(execute_plan(plan, store))
+
+
+# ------------------------------------------------------------------
+# Invoice matches
+# ------------------------------------------------------------------
+
+@app.get("/api/invoice-matches")
+def list_invoice_matches():
+    workspace_id = request.args.get("workspace_id", type=int)
+    if not workspace_id:
+        return jsonify({"error": "workspace_id is required"}), 400
+    return jsonify({"items": store.list_invoice_matches_with_details(workspace_id)})
+
+
+@app.post("/api/invoice-matches/decision")
+def invoice_match_decision():
+    payload = request.get_json(force=True) or {}
+    match_id = int(payload.get("match_id") or 0)
+    decision = str(payload.get("decision") or "").strip()
+    if not match_id or decision not in ("accept", "reject"):
+        return jsonify({"error": "match_id and decision (accept/reject) required"}), 400
+    store.set_invoice_match_status(match_id, decision + "ed")
+    return jsonify({"ok": True})
+
+
+# ------------------------------------------------------------------
+# Delete operations
+# ------------------------------------------------------------------
+
+@app.delete("/api/workspaces/<int:workspace_id>")
+def delete_workspace(workspace_id: int):
+    ws = store.get_workspace(workspace_id)
+    if not ws:
+        return jsonify({"error": "Not found"}), 404
+    store.delete_workspace(workspace_id)
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/categories/<int:category_id>")
+def delete_category(category_id: int):
+    cat = store.get_category(category_id)
+    if not cat:
+        return jsonify({"error": "Not found"}), 404
+    store.delete_category(category_id)
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/business-memory/<int:fact_id>")
+def delete_business_fact(fact_id: int):
+    store.delete_business_fact(fact_id)
+    return jsonify({"ok": True})
 
 
 if __name__ == "__main__":

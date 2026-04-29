@@ -133,16 +133,17 @@ class LedgerStore:
                 rows,
             )
 
-    def list_workspace_transactions(self, workspace_id: int) -> list[dict]:
+    def list_workspace_transactions(self, workspace_id: int, limit: int = 500) -> list[dict]:
         query = """
             SELECT t.*
             FROM transactions t
             JOIN import_batches ib ON ib.id = t.import_batch_id
             WHERE ib.workspace_id = ?
             ORDER BY t.posted_at DESC, t.id DESC
+            LIMIT ?
         """
         with self._connect() as conn:
-            rows = conn.execute(query, (workspace_id,)).fetchall()
+            rows = conn.execute(query, (workspace_id, limit)).fetchall()
         return [dict(row) for row in rows]
 
     def list_unmatched_workspace_transactions(self, workspace_id: int) -> list[dict]:
@@ -244,9 +245,37 @@ class LedgerStore:
     ) -> list[dict]:
         """Transactions not yet in this category but likely belonging to it."""
         from contabila_ai.classification.engine import _CATEGORY_KEYWORDS
-        keywords = _CATEGORY_KEYWORDS.get(category_name.lower(), [])
+
+        _STOP = {"si", "de", "la", "in", "pe", "cu", "sau", "pentru", "din",
+                 "a", "al", "ale", "cel", "cei", "este", "sunt", "care", "mai",
+                 "dar", "the", "and", "for", "with", "from"}
+
+        # 1. Hardcoded keywords (existing categories)
+        keywords: list[str] = list(_CATEGORY_KEYWORDS.get(category_name.lower(), []))
+
+        # 2. Words from the category name itself
+        for word in category_name.lower().split():
+            if len(word) >= 4 and word not in _STOP:
+                keywords.append(word)
+
+        # 3. Frequent words from existing transactions in this category
+        existing = self.list_transactions_for_category(workspace_id, category_name)
+        if existing:
+            word_counts: dict[str, int] = {}
+            for tx in existing[:30]:
+                for word in (tx.get("description") or "").lower().split():
+                    if len(word) >= 4 and word not in _STOP:
+                        word_counts[word] = word_counts.get(word, 0) + 1
+            threshold = 2 if len(existing) >= 2 else 1
+            for word, cnt in word_counts.items():
+                if cnt >= threshold:
+                    keywords.append(word)
+
+        keywords = list(dict.fromkeys(kw.lower() for kw in keywords))[:10]
+
         if not keywords:
             return []
+
         like_clauses = " OR ".join(
             ["LOWER(COALESCE(t.description,'')) LIKE ? OR LOWER(COALESCE(t.merchant,'')) LIKE ?"]
             * len(keywords)
@@ -525,3 +554,82 @@ class LedgerStore:
                 "UPDATE change_review_items SET status = ? WHERE id = ?",
                 (status, item_id),
             )
+
+    # ------------------------------------------------------------------
+    # Invoice match helpers
+    # ------------------------------------------------------------------
+
+    def list_invoice_matches_with_details(self, workspace_id: int) -> list[dict]:
+        query = """
+            SELECT
+                im.id, im.match_kind, im.matched_amount, im.residual_amount,
+                im.confidence, im.reasoning, im.status,
+                t.description AS tx_description,
+                t.posted_at   AS tx_posted_at,
+                t.amount      AS tx_amount,
+                inv.invoice_number      AS inv_number,
+                inv.counterparty_name   AS inv_counterparty,
+                inv.total_amount        AS inv_amount,
+                inv.role                AS inv_role
+            FROM invoice_matches im
+            JOIN transactions t  ON t.id  = im.transaction_id
+            JOIN invoices inv     ON inv.id = im.invoice_id
+            WHERE im.workspace_id = ?
+            ORDER BY im.id DESC
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, (workspace_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_invoice_match_status(self, match_id: int, status: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE invoice_matches SET status = ? WHERE id = ?",
+                (status, match_id),
+            )
+
+    # ------------------------------------------------------------------
+    # Delete operations
+    # ------------------------------------------------------------------
+
+    def delete_workspace(self, workspace_id: int) -> None:
+        """Delete workspace and all related data (manual cascade)."""
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM change_review_items WHERE workspace_id = ?", (workspace_id,)
+            )
+            conn.execute(
+                "DELETE FROM invoice_matches WHERE workspace_id = ?", (workspace_id,)
+            )
+            conn.execute(
+                "DELETE FROM invoices WHERE workspace_id = ?", (workspace_id,)
+            )
+            conn.execute("""
+                DELETE FROM transactions WHERE import_batch_id IN (
+                    SELECT id FROM import_batches WHERE workspace_id = ?
+                )
+            """, (workspace_id,))
+            conn.execute(
+                "DELETE FROM import_batches WHERE workspace_id = ?", (workspace_id,)
+            )
+            conn.execute(
+                "DELETE FROM business_facts WHERE workspace_id = ?", (workspace_id,)
+            )
+            conn.execute(
+                "DELETE FROM business_instructions WHERE workspace_id = ?", (workspace_id,)
+            )
+            conn.execute(
+                "DELETE FROM accounts WHERE workspace_id = ?", (workspace_id,)
+            )
+            conn.execute(
+                "DELETE FROM categories WHERE workspace_id = ?", (workspace_id,)
+            )
+            conn.execute("DELETE FROM workspaces WHERE id = ?", (workspace_id,))
+
+    def delete_category(self, category_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+
+    def delete_business_fact(self, fact_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM business_facts WHERE id = ?", (fact_id,))

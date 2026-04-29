@@ -34,6 +34,7 @@ function setActiveTab(tabName) {
   });
   if (tabName === "transactions") loadTransactions();
   if (tabName === "invoices") loadInvoices();
+  if (tabName === "matches") loadMatches();
   if (tabName === "memory") loadMemoryFacts();
   if (tabName === "review") loadReview();
   if (tabName === "categories") loadCategories();
@@ -76,14 +77,28 @@ function renderWorkspaceList(workspaces) {
         <div class="ws-name">${esc(ws.name)}</div>
         <div class="ws-meta">${ws.import_count} importuri · ${ws.transaction_count} tranzactii</div>
       </div>
-      <span class="badge badge-${ws.status}">${statusLabel(ws.status)}</span>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="badge badge-${ws.status}">${statusLabel(ws.status)}</span>
+        <button class="btn-delete" data-ws-id="${ws.id}" title="Sterge firma">✕</button>
+      </div>
     </div>`
     )
     .join("");
   container.querySelectorAll(".workspace-item").forEach((el) => {
-    el.addEventListener("click", () =>
-      openWorkspace({ id: Number(el.dataset.id), status: el.dataset.status, name: el.querySelector(".ws-name").textContent })
-    );
+    el.addEventListener("click", (e) => {
+      if (e.target.closest(".btn-delete")) return;
+      openWorkspace({ id: Number(el.dataset.id), status: el.dataset.status, name: el.querySelector(".ws-name").textContent });
+    });
+  });
+  container.querySelectorAll(".btn-delete[data-ws-id]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const wsId = Number(btn.dataset.wsId);
+      const name = btn.closest(".workspace-item").querySelector(".ws-name").textContent;
+      if (!confirm(`Stergi firma "${name}" si toate datele ei?`)) return;
+      await fetch(`/api/workspaces/${wsId}`, { method: "DELETE" });
+      await loadWorkspaces();
+    });
   });
 }
 
@@ -103,6 +118,10 @@ function openWorkspace(ws) {
   if (ws.status === "ready") {
     setView("app");
     setActiveTab("questions");
+  } else if (ws.status === "needs_review") {
+    setView("onboarding");
+    setWizardStep(3);
+    loadWizardStep(3);
   } else {
     setView("onboarding");
     setWizardStep(1);
@@ -172,6 +191,9 @@ async function loadReviewGroups() {
         decision: btn.dataset.action,
       });
       btn.closest(".review-item").remove();
+      if (!container.querySelector(".review-item")) {
+        container.innerHTML = '<p style="color:var(--success)">Toate itemele au fost rezolvate.</p>';
+      }
     });
   });
 }
@@ -274,18 +296,27 @@ async function loadMemoryFacts() {
   if (!facts.length) { container.innerHTML = "<p>Niciun fapt salvat.</p>"; return; }
   container.innerHTML = facts
     .map((f) => `
-      <div class="fact-item">
-        <span class="fact-type">${esc(f.fact_type)}</span>
-        <strong>${esc(f.subject_name)}</strong> → ${esc(f.fact_value)}
+      <div class="fact-item" style="display:flex;align-items:center;gap:8px">
+        <div style="flex:1">
+          <span class="fact-type">${esc(f.fact_type)}</span>
+          <strong>${esc(f.subject_name)}</strong> → ${esc(f.fact_value)}
+        </div>
+        <button class="btn-delete" data-fact-id="${f.id}" title="Sterge">✕</button>
       </div>`)
     .join("");
+  container.querySelectorAll(".btn-delete[data-fact-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await fetch(`/api/business-memory/${btn.dataset.factId}`, { method: "DELETE" });
+      await loadMemoryFacts();
+    });
+  });
 }
 
 async function loadReview() {
   const data = await api(`/api/review?workspace_id=${currentWorkspaceId}`);
   const container = document.getElementById("review-list");
   const groups = data.groups || [];
-  if (!groups.length) { container.innerHTML = "<p>Niciun item de revizuit.</p>"; return; }
+  if (!groups.length) { container.innerHTML = '<p style="color:var(--success)">Niciun item de revizuit.</p>'; return; }
   container.innerHTML = groups
     .map((g) => `
       <div class="review-group severity-${g.severity}">
@@ -293,6 +324,47 @@ async function loadReview() {
         ${g.items.map(reviewItemHtml).join("")}
       </div>`)
     .join("");
+  container.querySelectorAll("[data-action]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await post("/api/review/decision", {
+        transaction_id: Number(btn.dataset.txId),
+        decision: btn.dataset.action,
+      });
+      btn.closest(".review-item").remove();
+      if (!container.querySelector(".review-item")) {
+        container.innerHTML = '<p style="color:var(--success)">Toate itemele au fost rezolvate.</p>';
+      }
+    });
+  });
+}
+
+async function loadMatches() {
+  const data = await api(`/api/invoice-matches?workspace_id=${currentWorkspaceId}`);
+  const container = document.getElementById("matches-list");
+  const items = data.items || [];
+  if (!items.length) { container.innerHTML = "<p>Niciun match propus inca. Importa facturi si extrase bancare.</p>"; return; }
+  container.innerHTML = items.map((m) => `
+    <div class="review-item" id="match-${m.id}" data-status="${m.status}">
+      <div class="ri-desc">
+        <div><strong>${esc(m.tx_description || "—")}</strong> · ${fmtAmount(m.tx_amount)} · ${esc(m.tx_posted_at || "")}</div>
+        <div class="meta">
+          Factura: ${esc(m.inv_number || "—")} · ${esc(m.inv_counterparty || "")} · ${fmtAmount(m.inv_amount)}
+          · <em>${esc(m.match_kind)}</em> · conf. ${Math.round((m.confidence || 0) * 100)}%
+          ${m.status !== "proposed" ? `· <span style="font-weight:600">${esc(m.status)}</span>` : ""}
+        </div>
+      </div>
+      ${m.status === "proposed" ? `
+      <div class="ri-actions">
+        <button class="accept" data-match-id="${m.id}" data-dec="accept">Accept</button>
+        <button class="reject" data-match-id="${m.id}" data-dec="reject">Respinge</button>
+      </div>` : ""}
+    </div>`).join("");
+  container.querySelectorAll("[data-dec]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await post("/api/invoice-matches/decision", { match_id: Number(btn.dataset.matchId), decision: btn.dataset.dec });
+      await loadMatches();
+    });
+  });
 }
 
 // ----------------------------------------------------------------
@@ -306,7 +378,20 @@ async function askQuestion(question) {
     area.innerHTML = `<span class="answer-blocked">⚠ ${esc(data.answer)}</span>`;
     return;
   }
-  area.textContent = data.answer || JSON.stringify(data);
+  let html = `<p style="margin-bottom:${data.transactions?.length ? "12px" : "0"}">${esc(data.answer || JSON.stringify(data))}</p>`;
+  if (data.transactions?.length) {
+    html += `<div class="data-list">` +
+      data.transactions.map((t) => `
+        <div class="data-row">
+          <div>
+            <div>${esc(t.description || "—")}</div>
+            <div class="meta">${esc(t.posted_at || "")}${t.merchant ? " · " + esc(t.merchant) : ""}</div>
+          </div>
+          <div class="${t.amount >= 0 ? "amount-positive" : "amount-negative"}">${fmtAmount(t.amount)}</div>
+        </div>`).join("") +
+      `</div>`;
+  }
+  area.innerHTML = html;
 }
 
 // ----------------------------------------------------------------
@@ -410,13 +495,26 @@ async function loadCategories() {
         <div><strong>${esc(cat.name)}</strong> <span style="font-size:11px;color:var(--text-muted)">${esc(cat.operational_scope)}</span></div>
         <div class="meta">${cat.transaction_count || 0} tranzactii</div>
       </div>
-      <div style="text-align:right">
+      <div style="display:flex;align-items:center;gap:10px">
         <div class="${(cat.total_amount || 0) >= 0 ? "amount-positive" : "amount-negative"}">${fmtAmount(cat.total_amount)}</div>
+        <button class="btn-delete" data-cat-id="${cat.id}" title="Sterge categorie">✕</button>
       </div>
     </div>`).join("");
 
   container.querySelectorAll(".category-row").forEach((row) => {
-    row.addEventListener("click", () => openCategoryDetail(Number(row.dataset.id), row.dataset.name));
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".btn-delete")) return;
+      openCategoryDetail(Number(row.dataset.id), row.dataset.name);
+    });
+  });
+  container.querySelectorAll(".btn-delete[data-cat-id]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Stergi categoria "${btn.closest(".category-row").querySelector("strong").textContent}"?`)) return;
+      await fetch(`/api/categories/${btn.dataset.catId}`, { method: "DELETE" });
+      document.getElementById("category-detail").hidden = true;
+      await loadCategories();
+    });
   });
 }
 
